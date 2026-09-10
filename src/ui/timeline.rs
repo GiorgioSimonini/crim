@@ -30,7 +30,7 @@ const TRACK_HEIGHT: f32 = 30.0;
 const SIDE_MARGIN: f32 = 10.0;
 const HANDLE_WIDTH: f32 = 9.0;
 /// Pointer distance (px) within which a handle is considered grabbed.
-const GRAB_RADIUS: f32 = 12.0;
+const GRAB_RADIUS: f32 = 3.0;
 const LABEL_SIZE: f32 = 11.0;
 
 /// Draws the timeline and applies the user's drags to `edit`.
@@ -64,27 +64,43 @@ pub fn timeline(
     };
 
     // ---- interaction ------------------------------------------------------
+    // Rect used for hit-testing a trim handle centred at screen-x `x`.
+    // X is just the visual handle width plus a GRAB_RADIUS px margin each side;
+    // Y spans the full painted handle height.
+    let handle_rect = |x: f32| {
+        Rect::from_center_size(
+            Pos2::new(x, track.center().y),
+            Vec2::new(HANDLE_WIDTH + GRAB_RADIUS * 2.0, track.height() + 10.0),
+        )
+    };
+
+    // Returns the trim handle under `pos`, if any.
+    let trim_hit_at = |pos: Pos2| {
+        [
+            (TimelineHandle::Start, to_x(edit.start)),
+            (TimelineHandle::End, to_x(edit.end)),
+        ]
+        .iter()
+        .filter(|(_, x)| handle_rect(*x).contains(pos))
+        .map(|(handle, x)| (*handle, (x - pos.x).abs()))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(handle, _)| handle)
+    };
+
+    // A bare click (no drag) on empty track jumps the playhead there.
+    if response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            if trim_hit_at(pos).is_none() {
+                edit.playhead = to_time(pos.x).clamp(edit.start, edit.end);
+                change.seek = true;
+            }
+        }
+    }
+
     if response.drag_started() {
         if let Some(pos) = response.interact_pointer_pos() {
-            // The playhead wins whenever it is within reach, even if a trim
-            // cursor sits at the very same position: it is the cursor the user
-            // moves constantly, while trim points are set once (and can always
-            // be set with the "Set in"/"Set out" buttons).
-            *drag = if (to_x(edit.playhead) - pos.x).abs() <= GRAB_RADIUS {
-                Some(TimelineHandle::Playhead)
-            } else {
-                [
-                    (TimelineHandle::Start, to_x(edit.start)),
-                    (TimelineHandle::End, to_x(edit.end)),
-                ]
-                .iter()
-                .map(|(handle, x)| (*handle, (x - pos.x).abs()))
-                .filter(|(_, distance)| *distance <= GRAB_RADIUS)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(handle, _)| handle)
-                // Clicking anywhere else on the track just moves the playhead.
-                .or(Some(TimelineHandle::Playhead))
-            };
+            // Trim handles first; anything else grabs the playhead.
+            *drag = Some(trim_hit_at(pos).unwrap_or(TimelineHandle::Playhead));
         }
     }
     if response.drag_stopped() {
@@ -135,6 +151,7 @@ pub fn timeline(
     // Trim handles.
     for (handle, time) in [(TimelineHandle::Start, edit.start), (TimelineHandle::End, edit.end)] {
         let x = to_x(time);
+        // Visual rect is narrower than the hit rect (no GRAB_RADIUS padding).
         let rect = Rect::from_center_size(
             Pos2::new(x, track.center().y),
             Vec2::new(HANDLE_WIDTH, track.height() + 10.0),
